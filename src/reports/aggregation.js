@@ -31,11 +31,21 @@ export function aggregateRecordSet(records, { strictTargetCoverage = true } = {}
   };
 }
 
+// Placeholder for an absent parent in a composite group key. Normalized
+// entity keys only contain [a-z0-9-] (see normalizeKey), so the underscores
+// make this impossible to collide with a real entity key such as "missing".
+const MISSING_PARENT = '__missing__';
+
 function group(records, keyFn) {
   const groups = new Map();
   for (const record of records) {
     const key = keyFn(record);
-    if (!key || key.includes('missing')) continue;
+    // keyFn returns a falsy key only when the record has no entity at this
+    // level, so there is no report to build for it here. A missing parent
+    // (e.g. no ASM above a TSM/TRS) must not drop the record from its own
+    // level: its sales still belong in that level's totals, they are just
+    // not attributed to any parent report.
+    if (!key) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);
   }
@@ -43,8 +53,8 @@ function group(records, keyFn) {
 }
 
 export function buildAggregates(records, options = {}) {
-  const trsGroups = group(records, (r) => r.trs?.key && `${r.asm?.key || 'missing'}|${r.tsm?.key || 'missing'}|${r.trs.key}`);
-  const tsmGroups = group(records, (r) => r.tsm?.key && `${r.asm?.key || 'missing'}|${r.tsm.key}`);
+  const trsGroups = group(records, (r) => r.trs?.key && `${r.asm?.key || MISSING_PARENT}|${r.tsm?.key || MISSING_PARENT}|${r.trs.key}`);
+  const tsmGroups = group(records, (r) => r.tsm?.key && `${r.asm?.key || MISSING_PARENT}|${r.tsm.key}`);
   const asmGroups = group(records, (r) => r.asm?.key);
   const make = (groups, level) => [...groups.entries()].map(([key, members]) => {
     const first = members[0];
