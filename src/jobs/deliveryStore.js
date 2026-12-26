@@ -15,6 +15,10 @@ export function blocksAutomaticDelivery(record) {
   ));
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export class DeliveryStore {
   constructor(filePath) {
     this.filePath = filePath;
@@ -22,8 +26,16 @@ export class DeliveryStore {
   }
 
   async read() {
-    try { return JSON.parse(await readFile(this.filePath, 'utf8')); }
+    let parsed;
+    try { parsed = JSON.parse(await readFile(this.filePath, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return { version: 1, reports: {} }; throw error; }
+    // Fail closed on a state file that parses but has the wrong shape:
+    // silently treating it as empty would lose everSent markers and could
+    // re-send reports that were already delivered.
+    if (!isPlainObject(parsed) || parsed.version !== 1 || !isPlainObject(parsed.reports)) {
+      throw new Error(`Delivery state file has an invalid shape: ${this.filePath}`);
+    }
+    return parsed;
   }
 
   async get(reportId) {
@@ -31,10 +43,17 @@ export class DeliveryStore {
   }
 
   async set(reportId, status, details = {}) {
-    this.queue = this.queue.then(async () => {
+    // A failed write must reject for its own caller without poisoning the
+    // queue: previously this.queue stayed rejected forever, so every later
+    // set() failed with the first error even after the cause (disk full,
+    // transient permission error) had cleared, and no delivery state was
+    // recorded for the rest of the process.
+    const task = this.queue.catch(() => {}).then(async () => {
       const state = await this.read();
       const previous = state.reports[reportId] || {};
-      const event = { status, timestamp: new Date().toISOString(), ...details };
+      // status/timestamp come last so caller details cannot rewrite the
+      // recorded history event into a different status or time.
+      const event = { ...details, status, timestamp: new Date().toISOString() };
       state.reports[reportId] = {
         ...previous,
         ...details,
@@ -51,6 +70,7 @@ export class DeliveryStore {
       await rename(temporary, this.filePath);
       return state.reports[reportId];
     });
-    return this.queue;
+    this.queue = task.catch(() => {});
+    return task;
   }
 }
